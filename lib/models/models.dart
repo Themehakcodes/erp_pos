@@ -162,8 +162,9 @@ class SelectedPrinter {
   final PrinterDevice? device;
   final PrinterType? type;
   final bool isInternal;
+  final int port; // Only used by WiFi/LAN printers
 
-  SelectedPrinter({this.device, this.type, this.isInternal = false});
+  SelectedPrinter({this.device, this.type, this.isInternal = false, this.port = 9100});
 
   Map<String, dynamic> toJson() {
     if (isInternal) {
@@ -174,7 +175,12 @@ class SelectedPrinter {
       'address': device?.address,
       'vendorId': device?.vendorId,
       'productId': device?.productId,
-      'type': type == PrinterType.usb ? 'usb' : 'bluetooth',
+      'type': switch (type) {
+        PrinterType.usb => 'usb',
+        PrinterType.network => 'network',
+        _ => 'bluetooth',
+      },
+      'port': port,
       'isInternal': false,
     };
   }
@@ -189,8 +195,12 @@ class SelectedPrinter {
       vendorId: json['vendorId'],
       productId: json['productId'],
     );
-    PrinterType t = json['type'] == 'usb' ? PrinterType.usb : PrinterType.bluetooth;
-    return SelectedPrinter(device: d, type: t, isInternal: false);
+    PrinterType t = switch (json['type']) {
+      'usb' => PrinterType.usb,
+      'network' => PrinterType.network,
+      _ => PrinterType.bluetooth,
+    };
+    return SelectedPrinter(device: d, type: t, isInternal: false, port: json['port'] ?? 9100);
   }
 }
 

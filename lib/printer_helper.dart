@@ -1,16 +1,23 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_pos_printer_platform_image_3/flutter_pos_printer_platform_image_3.dart';
 import 'package:nyx_printer_flutter/nyx_printer.dart';
 import 'package:nyx_printer_flutter/nyx_printer_definition.dart';
 
 import 'dart:async';
+import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'models/models.dart';
+import 'network_printer.dart';
 
 class PrinterHelper {
   // Global hardware lock to prevent Bluetooth stack from crashing and lagging the app
   static bool _isPrintingHardware = false;
+
+  static const _channel = MethodChannel('pos_printer');
+
+  /// Why the last Bluetooth/WiFi/USB print failed, or null if it succeeded.
+  static String? lastError;
 
   static Future<void> printShiftReceipt(SelectedPrinter? printer, bool isOpening, double amount, String storeId, String terminalId) async {
     if (printer == null) {
@@ -81,92 +88,46 @@ class PrinterHelper {
       return;
     }
 
-    // 2. Bluetooth/USB Printer
-    while (_isPrintingHardware) {
-      await Future.delayed(const Duration(milliseconds: 300));
-    }
-    _isPrintingHardware = true;
+    // 2. Bluetooth/WiFi/USB Printer
+    // Generate ESC/POS bytes manually
+    List<int> bytes = [];
 
-    unawaited(
-      Future(() async {
-        try {
-          var printerManager = PrinterManager.instance;
-          final device = printer.device!;
-          final type = printer.type!;
+    // Initialize printer
+    bytes.addAll([0x1B, 0x40]);
 
-          dynamic inputParams;
-          if (type == PrinterType.usb) {
-            inputParams = UsbPrinterInput(name: device.name, vendorId: device.vendorId, productId: device.productId);
-          } else if (type == PrinterType.bluetooth) {
-            inputParams = BluetoothPrinterInput(name: device.name, address: device.address!, isBle: false, autoConnect: false);
-          } else {
-            _isPrintingHardware = false;
-            return;
-          }
+    // Center align
+    bytes.addAll([0x1B, 0x61, 0x01]);
+    // Bold on
+    bytes.addAll([0x1B, 0x45, 0x01]);
+    // Double width/height
+    bytes.addAll([0x1D, 0x21, 0x11]);
+    bytes.addAll("$title\n\n".codeUnits);
 
-          bool isConnected = false;
-          try {
-            isConnected = (await printerManager.connect(type: type, model: inputParams).timeout(const Duration(seconds: 8))) == true;
-          } catch (e) {
-            debugPrint('BT connect timeout/error: $e');
-          }
+    // Left align, Normal size, Bold off
+    bytes.addAll([0x1D, 0x21, 0x00]);
+    bytes.addAll([0x1B, 0x61, 0x00]);
+    bytes.addAll([0x1B, 0x45, 0x00]);
 
-          if (isConnected) {
-            // Generate ESC/POS bytes manually
-            List<int> bytes = [];
-            
-            // Initialize printer
-            bytes.addAll([0x1B, 0x40]);
-            
-            // Center align
-            bytes.addAll([0x1B, 0x61, 0x01]);
-            // Bold on
-            bytes.addAll([0x1B, 0x45, 0x01]);
-            // Double width/height
-            bytes.addAll([0x1D, 0x21, 0x11]);
-            bytes.addAll("$title\n\n".codeUnits);
-            
-            // Left align, Normal size, Bold off
-            bytes.addAll([0x1D, 0x21, 0x00]);
-            bytes.addAll([0x1B, 0x61, 0x00]);
-            bytes.addAll([0x1B, 0x45, 0x00]);
-            
-            bytes.addAll("Date: $dateStr\n".codeUnits);
-            bytes.addAll("--------------------------------\n".codeUnits);
-            
-            // Bold on
-            bytes.addAll([0x1B, 0x45, 0x01]);
-            bytes.addAll("AMOUNT: Rs ${amount.toStringAsFixed(2)}\n".codeUnits);
-            // Bold off
-            bytes.addAll([0x1B, 0x45, 0x00]);
-            
-            bytes.addAll("--------------------------------\n".codeUnits);
-            
-            // Center align
-            bytes.addAll([0x1B, 0x61, 0x01]);
-            bytes.addAll("Signature:\n\n\n\n_______________________\n\n\n\n".codeUnits);
-            
-            // Cut paper
-            bytes.addAll([0x1D, 0x56, 0x41, 0x00]);
+    bytes.addAll("Date: $dateStr\n".codeUnits);
+    bytes.addAll("--------------------------------\n".codeUnits);
 
-            await printerManager.send(type: type, bytes: Uint8List.fromList(bytes)).timeout(const Duration(seconds: 10));
-            debugPrint('BT/USB shift print sent successfully.');
-          }
-          
-          try { await PrinterManager.instance.disconnect(type: type); } catch (_) {}
-          _isPrintingHardware = false;
-        } catch (e) {
-          try { await PrinterManager.instance.disconnect(type: printer.type!); } catch (_) {}
-          _isPrintingHardware = false;
-        }
-      }).timeout(
-        const Duration(seconds: 20),
-        onTimeout: () {
-          try { PrinterManager.instance.disconnect(type: printer.type!); } catch (_) {}
-          _isPrintingHardware = false;
-        },
-      ),
-    );
+    // Bold on
+    bytes.addAll([0x1B, 0x45, 0x01]);
+    bytes.addAll("AMOUNT: Rs ${amount.toStringAsFixed(2)}\n".codeUnits);
+    // Bold off
+    bytes.addAll([0x1B, 0x45, 0x00]);
+
+    bytes.addAll("--------------------------------\n".codeUnits);
+
+    // Center align
+    bytes.addAll([0x1B, 0x61, 0x01]);
+    bytes.addAll("Signature:\n\n\n\n_______________________\n\n\n\n".codeUnits);
+
+    // Cut paper
+    bytes.addAll([0x1D, 0x56, 0x41, 0x00]);
+
+    // Not awaited so opening/closing a shift is never held up by the printer.
+    unawaited(_sendToExternalPrinter(printer, bytes));
   }
 
   static Future<bool> printTestReceipt(SelectedPrinter? printer) async {
@@ -176,89 +137,38 @@ class PrinterHelper {
     }
 
     final dateStr = DateTime.now().toString().substring(0, 16);
-    
-    // 1. Internal AIDL Printer (NYX)
-    if (printer.isInternal) {
-      if (_isPrintingHardware) {
-        return false;
-      }
-      _isPrintingHardware = true;
-      try {
-        var ret = await NyxPrinter.getPrinterStatus();
-        if (ret == PrinterStatus.SDK_OK) {
-          List<int> bytes = [];
-          bytes.addAll([0x1B, 0x40]); // Init
-          bytes.addAll([0x1B, 0x61, 0x01]); // Center
-          bytes.addAll([0x1B, 0x45, 0x01]); // Bold
-          bytes.addAll([0x1D, 0x21, 0x11]); // Double
-          bytes.addAll("PRINTER TEST OK\n\n".codeUnits);
-          bytes.addAll([0x1D, 0x21, 0x00]); // Normal
-          bytes.addAll([0x1B, 0x45, 0x00]); // Bold off
-          bytes.addAll("Date: $dateStr\n\n\n\n".codeUnits);
-          
-          // Cut paper
-          bytes.addAll([0x1D, 0x56, 0x41, 0x00]);
 
-          await NyxPrinter.printEscposData(Uint8List.fromList(bytes));
-          return true;
-        }
-      } catch (e) {
-        debugPrint('NYX test print error: $e');
-      } finally {
-        _isPrintingHardware = false;
-      }
-      return false;
+    List<int> bytes = [];
+    bytes.addAll([0x1B, 0x40]); // Init
+    bytes.addAll([0x1B, 0x61, 0x01]); // Center
+    bytes.addAll([0x1B, 0x45, 0x01]); // Bold
+    bytes.addAll([0x1D, 0x21, 0x11]); // Double
+    bytes.addAll("PRINTER TEST OK\n\n".codeUnits);
+    bytes.addAll([0x1D, 0x21, 0x00]); // Normal
+    bytes.addAll([0x1B, 0x45, 0x00]); // Bold off
+    bytes.addAll("Date: $dateStr\n\n\n\n".codeUnits);
+    bytes.addAll([0x1D, 0x56, 0x41, 0x00]); // Cut
+
+    return _sendPrintData(printer, bytes);
+  }
+
+  /// Checks that [printer] can be reached, without printing anything.
+  /// On failure returns false and [lastError] holds the reason.
+  static Future<bool> checkConnection(SelectedPrinter printer) async {
+    if (!printer.isInternal) {
+      // Zero copies: connects and disconnects only.
+      return _sendToExternalPrinter(printer, const [], copies: 0, showError: false);
     }
-
-    // 2. Bluetooth/USB Printer
-    while (_isPrintingHardware) {
-      await Future.delayed(const Duration(milliseconds: 300));
-    }
-    _isPrintingHardware = true;
-    bool success = false;
-
+    lastError = null;
     try {
-      var printerManager = PrinterManager.instance;
-      final device = printer.device!;
-      final type = printer.type!;
-      dynamic inputParams;
-      
-      if (type == PrinterType.usb) {
-        inputParams = UsbPrinterInput(name: device.name, vendorId: device.vendorId, productId: device.productId);
-      } else if (type == PrinterType.bluetooth) {
-        inputParams = BluetoothPrinterInput(name: device.name, address: device.address!, isBle: false, autoConnect: false);
-      } else {
-        _isPrintingHardware = false;
-        return false;
-      }
-
-      bool isConnected = false;
-      try {
-        isConnected = (await printerManager.connect(type: type, model: inputParams).timeout(const Duration(seconds: 8))) == true;
-      } catch (_) {}
-
-      if (isConnected) {
-        List<int> bytes = [];
-        bytes.addAll([0x1B, 0x40]); // Init
-        bytes.addAll([0x1B, 0x61, 0x01]); // Center
-        bytes.addAll([0x1B, 0x45, 0x01]); // Bold
-        bytes.addAll([0x1D, 0x21, 0x11]); // Double
-        bytes.addAll("PRINTER TEST OK\n\n".codeUnits);
-        bytes.addAll([0x1D, 0x21, 0x00]); // Normal
-        bytes.addAll([0x1B, 0x45, 0x00]); // Bold off
-        bytes.addAll("Date: $dateStr\n\n\n\n".codeUnits);
-        bytes.addAll([0x1D, 0x56, 0x41, 0x00]); // Cut
-
-        await printerManager.send(type: type, bytes: Uint8List.fromList(bytes)).timeout(const Duration(seconds: 10));
-        success = true;
-      }
-      try { await PrinterManager.instance.disconnect(type: type); } catch (_) {}
-    } catch (_) {
-      try { await PrinterManager.instance.disconnect(type: printer.type!); } catch (_) {}
-    } finally {
-      _isPrintingHardware = false;
-    }
-    return success;
+      final status = await NyxPrinter.getPrinterStatus().timeout(const Duration(seconds: 5));
+      if (status == PrinterStatus.SDK_OK) return true;
+    } catch (_) {}
+    try {
+      if (await _channel.invokeMethod('getAvailablePort') != null) return true;
+    } catch (_) {}
+    lastError = 'Built-in printer not found or not ready';
+    return false;
   }
 
   static List<int> generateShelfLabelBytes(Product product, {bool hideCompanyName = false, bool hideMrp = false}) {
@@ -605,6 +515,7 @@ class PrinterHelper {
 
     // 1. Internal Printer (NYX AIDL or Atpos 1008 Serial)
     if (printer.isInternal) {
+      lastError = null;
       while (_isPrintingHardware) {
         await Future.delayed(const Duration(milliseconds: 200));
       }
@@ -636,6 +547,7 @@ class PrinterHelper {
           return true;
         } catch (e) {
           debugPrint('Internal serial printer error: $e');
+          lastError = 'Built-in printer not found or not ready';
         }
       } catch (e) {
         debugPrint('Internal print error: $e');
@@ -645,48 +557,99 @@ class PrinterHelper {
       return false;
     }
 
-    // 2. Bluetooth / USB Printer
+    // 2. Bluetooth/WiFi/USB Printer
+    return _sendToExternalPrinter(printer, bytes, copies: copies);
+  }
+
+  /// Sends bytes to a Bluetooth, WiFi or USB printer. Never throws: on failure it returns
+  /// false and [lastError] holds the reason.
+  static Future<bool> _sendToExternalPrinter(SelectedPrinter printer, List<int> bytes, {int copies = 1, bool showError = true}) async {
     while (_isPrintingHardware) {
       await Future.delayed(const Duration(milliseconds: 200));
     }
     _isPrintingHardware = true;
-    bool success = false;
-
+    lastError = null;
     try {
-      var printerManager = PrinterManager.instance;
-      final device = printer.device!;
-      final type = printer.type!;
-      dynamic inputParams;
-
-      if (type == PrinterType.usb) {
-        inputParams = UsbPrinterInput(name: device.name, vendorId: device.vendorId, productId: device.productId);
-      } else if (type == PrinterType.bluetooth) {
-        inputParams = BluetoothPrinterInput(name: device.name, address: device.address!, isBle: false, autoConnect: false);
+      if (printer.type == PrinterType.network) {
+        await _printNetwork(printer, bytes, copies);
+      } else if (printer.type == PrinterType.bluetooth && defaultTargetPlatform == TargetPlatform.android) {
+        await _printBluetoothAndroid(printer.device!.address!, bytes, copies);
       } else {
-        _isPrintingHardware = false;
-        return false;
+        await _printViaPlugin(printer, bytes, copies);
       }
-
-      bool isConnected = false;
-      try {
-        isConnected = (await printerManager.connect(type: type, model: inputParams).timeout(const Duration(seconds: 8))) == true;
-      } catch (_) {}
-
-      if (isConnected) {
-        final uint8 = Uint8List.fromList(bytes);
-        for (int i = 0; i < copies; i++) {
-          await printerManager.send(type: type, bytes: uint8).timeout(const Duration(seconds: 10));
-          if (copies > 1) await Future.delayed(const Duration(milliseconds: 150));
-        }
-        success = true;
-      }
-      try { await PrinterManager.instance.disconnect(type: type); } catch (_) {}
+      return true;
+    } on PlatformException catch (e) {
+      lastError = e.message ?? e.code;
     } catch (e) {
-      debugPrint('BT/USB label print error: $e');
-      try { await PrinterManager.instance.disconnect(type: printer.type!); } catch (_) {}
+      lastError = e is _PrintFailure ? e.message : 'Printer error: $e';
     } finally {
       _isPrintingHardware = false;
     }
-    return success;
+    debugPrint('Print failed: $lastError');
+    if (showError && defaultTargetPlatform == TargetPlatform.android) {
+      // Shown natively so a failed print is noticed on whichever screen is open.
+      unawaited(_channel.invokeMethod('toast', {'message': lastError}).catchError((_) {}));
+    }
+    return false;
   }
+
+  /// Uses our own native code (BluetoothPrinter.kt). The plugin returns from send()
+  /// before the data has gone out, so disconnecting afterwards dropped the print and
+  /// showed "Bluetooth connection lost".
+  static Future<void> _printBluetoothAndroid(String address, List<int> bytes, int copies) async {
+    // Granted automatically below Android 12.
+    if (!await Permission.bluetoothConnect.request().isGranted) {
+      throw const _PrintFailure('Bluetooth permission not granted. Allow "Nearby devices" in app settings');
+    }
+    // No Dart timeout: the native side enforces its own, and giving up early here
+    // would release the lock while a print is still running.
+    await _channel.invokeMethod('printBluetooth', {
+      'address': address,
+      'bytes': _repeat(bytes, copies),
+    });
+  }
+
+  static Future<void> _printNetwork(SelectedPrinter printer, List<int> bytes, int copies) async {
+    final ip = printer.device!.address!;
+    try {
+      await NetworkPrinter.send(ip, printer.port, _repeat(bytes, copies));
+    } catch (e) {
+      debugPrint('WiFi print error: $e');
+      throw _PrintFailure('Cannot print to WiFi printer $ip. Check it is on and on the same WiFi');
+    }
+  }
+
+  /// Each copy keeps its own cut command.
+  static Uint8List _repeat(List<int> bytes, int copies) =>
+      Uint8List.fromList([for (int i = 0; i < copies; i++) ...bytes]);
+
+  /// USB on all platforms, and Bluetooth outside Android.
+  static Future<void> _printViaPlugin(SelectedPrinter printer, List<int> bytes, int copies) async {
+    final manager = PrinterManager.instance;
+    final device = printer.device!;
+    final type = printer.type!;
+    final BasePrinterInput input = type == PrinterType.usb
+        ? UsbPrinterInput(name: device.name, vendorId: device.vendorId, productId: device.productId)
+        : BluetoothPrinterInput(name: device.name, address: device.address!, isBle: false, autoConnect: false);
+
+    try {
+      final connected = await manager.connect(type: type, model: input).timeout(const Duration(seconds: 8));
+      if (!connected) throw const _PrintFailure('Cannot connect to printer');
+
+      final data = Uint8List.fromList(bytes);
+      for (int i = 0; i < copies; i++) {
+        await manager.send(type: type, bytes: data).timeout(const Duration(seconds: 10));
+        if (copies > 1) await Future.delayed(const Duration(milliseconds: 150));
+      }
+    } finally {
+      try {
+        await manager.disconnect(type: type);
+      } catch (_) {}
+    }
+  }
+}
+
+class _PrintFailure implements Exception {
+  final String message;
+  const _PrintFailure(this.message);
 }

@@ -8,6 +8,7 @@ import java.io.File
 
 class MainActivity : FlutterActivity() {
     private val CHANNEL = "pos_printer"
+    private val bluetoothPrinter by lazy { BluetoothPrinter(applicationContext) }
 
     // Common internal serial port paths for Unisoc/MediaTek-based Android POS devices
     private val SERIAL_PATHS = listOf("/dev/ttyS1", "/dev/ttyS2", "/dev/ttyS3", "/dev/ttyS0")
@@ -32,6 +33,31 @@ class MainActivity : FlutterActivity() {
                         }
                     }.start()
                 }
+                "printBluetooth" -> {
+                    val address = call.argument<String>("address")
+                    val bytes = call.argument<ByteArray>("bytes")
+                    if (address == null || bytes == null) {
+                        result.error("INVALID_ARGS", "address and bytes are required", null)
+                        return@setMethodCallHandler
+                    }
+                    Thread {
+                        try {
+                            bluetoothPrinter.print(address, bytes)
+                            runOnUiThread { result.success(true) }
+                        } catch (e: BluetoothPrintException) {
+                            runOnUiThread { result.error(e.code, e.message, null) }
+                        } catch (e: Exception) {
+                            android.util.Log.e("POS_PRINTER", "Bluetooth print failed", e)
+                            runOnUiThread { result.error("BT_ERROR", e.message, null) }
+                        }
+                    }.start()
+                }
+                "toast" -> {
+                    android.widget.Toast.makeText(
+                        applicationContext, call.argument<String>("message"), android.widget.Toast.LENGTH_LONG
+                    ).show()
+                    result.success(null)
+                }
                 "testPrinter" -> {
                     Thread {
                         // ESC/POS: initialize + print test text + cut
@@ -45,7 +71,7 @@ class MainActivity : FlutterActivity() {
                     }.start()
                 }
                 "getAvailablePort" -> {
-                    val available = SERIAL_PATHS.firstOrNull { File(it).exists() }
+                    val available = SERIAL_PATHS.firstOrNull { File(it).canWrite() }
                     result.success(available)
                 }
                 else -> result.notImplemented()

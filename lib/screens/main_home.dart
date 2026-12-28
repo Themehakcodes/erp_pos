@@ -110,6 +110,8 @@ class _MainHomeState extends State<MainHome> with WidgetsBindingObserver {
     }
 
     return Scaffold(
+      // Wider than the default 20px, which Android's back gesture takes over.
+      drawerEdgeDragWidth: 60,
       drawer: Drawer(
         child: ListView(
           padding: EdgeInsets.zero,

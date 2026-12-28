@@ -1352,22 +1352,17 @@ class _PosScreenState extends State<PosScreen> {
     return Scaffold(
       backgroundColor: const Color(0xFFF5F7FA), // Premium light gray background
       appBar: AppBar(
+        // The drawer belongs to MainHome's Scaffold, so no menu button is added automatically.
+        leading: Scaffold.maybeOf(context)?.hasDrawer ?? false
+            ? IconButton(
+                icon: const Icon(Icons.menu, size: 30),
+                tooltip: 'Open menu',
+                onPressed: () => Scaffold.of(context).openDrawer(),
+              )
+            : null,
+        titleSpacing: 4,
         title: Row(
           children: [
-            Container(
-              padding: const EdgeInsets.all(8),
-              decoration: BoxDecoration(
-                color: Theme.of(
-                  context,
-                ).colorScheme.primary.withValues(alpha: 0.1),
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Icon(
-                Icons.storefront,
-                color: Theme.of(context).colorScheme.primary,
-              ),
-            ),
-            const SizedBox(width: 12),
             const Text(
               'ESTIMATE',
               style: TextStyle(
