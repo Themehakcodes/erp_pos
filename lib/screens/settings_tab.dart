@@ -7,6 +7,7 @@ import '../api_service.dart';
 import '../models/models.dart';
 import '../network_printer.dart';
 import '../printer_helper.dart';
+import '../widgets/upi_settings_section.dart';
 
 class SettingsTab extends StatefulWidget {
   final SelectedPrinter? currentPrinter;
@@ -516,6 +517,10 @@ class _SettingsTabState extends State<SettingsTab> {
   
                       const Divider(height: 24),
   
+                      const UpiSettingsSection(),
+
+                      const Divider(height: 24),
+
                       // --- LABEL PRINTING PREFERENCES ---
                       Padding(
                         padding: const EdgeInsets.symmetric(vertical: 6),
@@ -543,7 +548,7 @@ class _SettingsTabState extends State<SettingsTab> {
                       // --- APP & DEVICE INFORMATION ---
                       Text('APP & DEVICE INFORMATION', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: Colors.blueGrey.shade700)),
                       const SizedBox(height: 6),
-                      Text('App Version: 1.0.6 (Build 10)', style: TextStyle(color: Colors.grey.shade800, fontSize: 13, fontWeight: FontWeight.w600)),
+                      Text('App Version: 1.0.7 (Build 11)', style: TextStyle(color: Colors.grey.shade800, fontSize: 13, fontWeight: FontWeight.w600)),
                       if (_deviceId != null) ...[
                         const SizedBox(height: 4),
                         SelectableText('Device ID: $_deviceId', style: TextStyle(color: Colors.grey.shade700, fontSize: 13)),

@@ -1,7 +1,7 @@
 name: erp_pos
 description: "A new Flutter project."
 publish_to: 'none'
-version: 1.0.6+10
+version: 1.0.7+11
 
 environment:
   sdk: ^3.12.2
@@ -12,6 +12,7 @@ dependencies:
   flutter_pos_printer_platform_image_3: ^1.2.4
   http: ^1.6.0
   permission_handler: ^11.3.1
+  qr: ^3.0.2
   qr_flutter: ^4.1.0
   shared_preferences: ^2.5.5
   nyx_printer_flutter: ^1.0.1

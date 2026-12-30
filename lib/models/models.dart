@@ -257,6 +257,8 @@ class BillReceiptData {
   final bool isOffline;
   final bool isCancelled;
   final String shiftId;
+  final double cashReceived; // Cash handed over, when more than was due
+  final double changeReturned;
 
   BillReceiptData({
     this.id = '',
@@ -270,6 +272,8 @@ class BillReceiptData {
     this.isOffline = false,
     this.isCancelled = false,
     this.shiftId = '',
+    this.cashReceived = 0.0,
+    this.changeReturned = 0.0,
   }) : subtotal = subtotal ??
             items.fold(0.0, (sum, it) => sum + (it.price * it.quantity));
 
@@ -289,6 +293,8 @@ class BillReceiptData {
         'is_offline': isOffline,
         'is_cancelled': isCancelled,
         'shift_id': shiftId,
+        'cash_received': cashReceived,
+        'change_returned': changeReturned,
       };
 
   factory BillReceiptData.fromJson(Map<String, dynamic> json) {
@@ -325,6 +331,8 @@ class BillReceiptData {
       isOffline: json['is_offline'] == true,
       isCancelled: json['is_cancelled'] == true,
       shiftId: (json['shift_id'] ?? '').toString(),
+      cashReceived: double.tryParse('${json['cash_received']}') ?? 0.0,
+      changeReturned: double.tryParse('${json['change_returned']}') ?? 0.0,
     );
   }
 }

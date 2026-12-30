@@ -1066,21 +1066,24 @@ class _PosScreenState extends State<PosScreen> {
           totalAmount: _totalAmount,
           subtotal: _subtotal,
           roundOff: _roundOffAmount,
-          onConfirm: (cash, upi) {
+          onConfirm: (cash, upi, cashReceived) {
             Navigator.pop(context);
-            _processSplitPayment(cash, upi);
+            _processSplitPayment(cash, upi, cashReceived);
           },
         );
       },
     );
   }
 
-  Future<void> _processSplitPayment(double cashAmount, double upiAmount) async {
+  /// [cashAmount] and [upiAmount] add up to the bill. [cashReceived] is what the customer
+  /// handed over; anything above [cashAmount] is change and is not part of the sale.
+  Future<void> _processSplitPayment(double cashAmount, double upiAmount, double cashReceived) async {
     if (_isProcessing) return; // prevent double-tap duplicate bills
     setState(() => _isProcessing = true);
     final subtotal = _subtotal;
     final roundOff = _roundOffAmount;
     final amountToCharge = _totalAmount;
+    final change = double.parse((cashReceived - cashAmount).toStringAsFixed(2));
 
     String method = '';
     if (cashAmount > 0 && upiAmount > 0) {
@@ -1253,6 +1256,8 @@ class _PosScreenState extends State<PosScreen> {
         method: method,
         isOffline: (invoiceNo == null),
         shiftId: shiftId ?? '',
+        cashReceived: change > 0 ? cashReceived : 0,
+        changeReturned: change > 0 ? change : 0,
       );
 
       // Save to local shift history cache so ANY bill can be reprinted anytime
@@ -1275,10 +1280,17 @@ class _PosScreenState extends State<PosScreen> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Bill saved! Invoice: $displayNo'),
+            content: change > 0
+                ? Text(
+                    'RETURN Rs ${change.toStringAsFixed(2)}\nBill saved! Invoice: $displayNo',
+                    style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                  )
+                : Text('Bill saved! Invoice: $displayNo'),
             backgroundColor: Colors.green,
             behavior: SnackBarBehavior.floating,
-            duration: const Duration(seconds: 3),
+            // Stays longer when the cashier has change to hand back.
+            showCloseIcon: change > 0,
+            duration: Duration(seconds: change > 0 ? 10 : 3),
           ),
         );
       }
@@ -1292,6 +1304,7 @@ class _PosScreenState extends State<PosScreen> {
           amountToCharge,
           displayNo,
           billRecord: billRecord,
+          upiAmount: upiAmount,
         ),
       );
     } catch (e) {
@@ -1320,6 +1333,7 @@ class _PosScreenState extends State<PosScreen> {
     double totalAmount,
     String invoiceNo, {
     BillReceiptData? billRecord,
+    double upiAmount = 0,
   }) async {
     final record =
         billRecord ??
@@ -1344,6 +1358,7 @@ class _PosScreenState extends State<PosScreen> {
       widget.selectedPrinter,
       record,
       isReprint: false,
+      upiAmount: upiAmount,
     );
   }
 
@@ -2149,7 +2164,8 @@ class SplitPaymentDialog extends StatefulWidget {
   final double totalAmount;
   final double? subtotal;
   final double? roundOff;
-  final Function(double cashAmount, double upiAmount) onConfirm;
+  /// cashAmount + upiAmount is always the bill total; cashReceived may be higher.
+  final Function(double cashAmount, double upiAmount, double cashReceived) onConfirm;
 
   const SplitPaymentDialog({
     super.key,
@@ -2166,7 +2182,6 @@ class SplitPaymentDialog extends StatefulWidget {
 class _SplitPaymentDialogState extends State<SplitPaymentDialog> {
   final TextEditingController _cashCtrl = TextEditingController();
   final TextEditingController _upiCtrl = TextEditingController();
-  bool _isAutoUpdating = false;
   bool _isSubmitting = false; // Prevents duplicate payment clicks
 
   @override
@@ -2177,54 +2192,108 @@ class _SplitPaymentDialogState extends State<SplitPaymentDialog> {
     _upiCtrl.text = "0.00";
   }
 
+  /// True once the cashier types a UPI amount; cash edits then leave it alone, so
+  /// "200 by UPI, rest with a 500 note" works.
+  bool _upiFixed = false;
+
+  /// Largest believable change. Catches typing slips and a barcode scanned into the field.
+  static const double _maxChange = 2000;
+
+  static double _round2(double v) => (v * 100).roundToDouble() / 100;
+
+  double get _cashReceived => double.tryParse(_cashCtrl.text) ?? 0;
+  double get _upi => double.tryParse(_upiCtrl.text) ?? 0;
+  double get _cashDue => _round2(widget.totalAmount - _upi);
+
+  /// Positive: money to give back. Negative: still to be paid.
+  double get _change => _round2(_cashReceived - _cashDue);
+
+  bool get _canSubmit => !_isSubmitting && _change >= 0 && _change <= _maxChange;
+
+  /// Round amounts and notes the customer is likely to hand over.
+  List<int> get _cashSuggestions {
+    if (_cashDue <= 0) return const [];
+    final amounts = {
+      for (final note in const [10, 50, 100, 200, 500]) (_cashDue / note).ceil() * note,
+    }.where((a) => a > _cashDue).toList()
+      ..sort();
+    return amounts.take(4).toList();
+  }
+
   void _onCashChanged(String val) {
-    if (_isAutoUpdating) return;
-    _isAutoUpdating = true;
-    double cash = double.tryParse(val) ?? 0;
-    if (cash > widget.totalAmount) {
-      cash = widget.totalAmount;
-      _cashCtrl.text = cash.toStringAsFixed(2);
-      _cashCtrl.selection = TextSelection.fromPosition(
-        TextPosition(offset: _cashCtrl.text.length),
-      );
+    if (!_upiFixed) {
+      final rest = _round2(widget.totalAmount - _cashReceived);
+      _upiCtrl.text = (rest > 0 ? rest : 0.0).toStringAsFixed(2);
     }
-    double upi = widget.totalAmount - cash;
-    _upiCtrl.text = upi.toStringAsFixed(2);
-    _isAutoUpdating = false;
     setState(() {}); // Update summary
   }
 
   void _onUpiChanged(String val) {
-    if (_isAutoUpdating) return;
-    _isAutoUpdating = true;
-    double upi = double.tryParse(val) ?? 0;
-    if (upi > widget.totalAmount) {
-      upi = widget.totalAmount;
-      _upiCtrl.text = upi.toStringAsFixed(2);
-      _upiCtrl.selection = TextSelection.fromPosition(
-        TextPosition(offset: _upiCtrl.text.length),
-      );
+    if (_upi > widget.totalAmount) {
+      _upiCtrl.text = widget.totalAmount.toStringAsFixed(2);
+      _upiCtrl.selection = TextSelection.collapsed(offset: _upiCtrl.text.length);
     }
-    double cash = widget.totalAmount - upi;
-    _cashCtrl.text = cash.toStringAsFixed(2);
-    _isAutoUpdating = false;
+    _upiFixed = _upi > 0;
+    _cashCtrl.text = _cashDue.toStringAsFixed(2);
     setState(() {}); // Update summary
   }
 
   void _setFullCash() {
-    _isAutoUpdating = true;
+    _upiFixed = false;
     _cashCtrl.text = widget.totalAmount.toStringAsFixed(2);
     _upiCtrl.text = "0.00";
-    _isAutoUpdating = false;
     setState(() {}); // Update summary
   }
 
   void _setFullUpi() {
-    _isAutoUpdating = true;
+    _upiFixed = false;
     _upiCtrl.text = widget.totalAmount.toStringAsFixed(2);
     _cashCtrl.text = "0.00";
-    _isAutoUpdating = false;
     setState(() {}); // Update summary
+  }
+
+  void _setCashReceived(int amount) {
+    _upiFixed = _upi > 0; // Keep the UPI part the suggestion was based on
+    _cashCtrl.text = amount.toStringAsFixed(2);
+    setState(() {}); // Update summary
+  }
+
+  void _selectAll(TextEditingController ctrl) =>
+      ctrl.selection = TextSelection(baseOffset: 0, extentOffset: ctrl.text.length);
+
+  Widget _buildChangeBox() {
+    final change = _change;
+    if (change == 0) return const SizedBox.shrink();
+    final MaterialColor color;
+    final String label;
+    if (change < 0) {
+      (color, label) = (Colors.red, 'STILL TO PAY');
+    } else if (change > _maxChange) {
+      (color, label) = (Colors.red, 'CHECK CASH AMOUNT');
+    } else {
+      (color, label) = (Colors.orange, 'RETURN TO CUSTOMER');
+    }
+    return Container(
+      margin: const EdgeInsets.only(top: 12),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: color.shade50,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: color.shade400, width: 2),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(label, style: TextStyle(fontWeight: FontWeight.bold, color: color.shade900)),
+          ),
+          if (change <= _maxChange)
+            Text(
+              'Rs ${change.abs().toStringAsFixed(2)}',
+              style: TextStyle(fontSize: 24, fontWeight: FontWeight.w900, color: color.shade900),
+            ),
+        ],
+      ),
+    );
   }
 
   @override
@@ -2352,7 +2421,7 @@ class _SplitPaymentDialogState extends State<SplitPaymentDialog> {
                               ),
                             ),
                             Text(
-                              'Rs ${double.tryParse(_cashCtrl.text)?.toStringAsFixed(2) ?? "0.00"}',
+                              'Rs ${(_change > 0 ? _cashDue : _cashReceived).toStringAsFixed(2)}',
                               style: TextStyle(
                                 fontSize: 20,
                                 fontWeight: FontWeight.w800,
@@ -2421,7 +2490,7 @@ class _SplitPaymentDialogState extends State<SplitPaymentDialog> {
               const Align(
                 alignment: Alignment.centerLeft,
                 child: Text(
-                  'Cash Amount',
+                  'Cash Received',
                   style: TextStyle(
                     fontWeight: FontWeight.w600,
                     color: Colors.black87,
@@ -2435,6 +2504,10 @@ class _SplitPaymentDialogState extends State<SplitPaymentDialog> {
                 keyboardType: const TextInputType.numberWithOptions(
                   decimal: true,
                 ),
+                inputFormatters: [
+                  FilteringTextInputFormatter.allow(RegExp(r'^\d*\.?\d{0,2}')),
+                ],
+                onTap: () => _selectAll(_cashCtrl),
                 onChanged: _onCashChanged,
                 decoration: InputDecoration(
                   prefixIcon: const Icon(Icons.money, color: Colors.green),
@@ -2451,6 +2524,23 @@ class _SplitPaymentDialogState extends State<SplitPaymentDialog> {
                   fontWeight: FontWeight.bold,
                 ),
               ),
+              if (_cashSuggestions.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: Wrap(
+                    spacing: 8,
+                    children: [
+                      for (final amount in _cashSuggestions)
+                        ActionChip(
+                          label: Text('Rs $amount', style: const TextStyle(fontWeight: FontWeight.bold)),
+                          onPressed: _isSubmitting ? null : () => _setCashReceived(amount),
+                        ),
+                    ],
+                  ),
+                ),
+              ],
+              _buildChangeBox(),
               const SizedBox(height: 20),
               const Align(
                 alignment: Alignment.centerLeft,
@@ -2469,6 +2559,10 @@ class _SplitPaymentDialogState extends State<SplitPaymentDialog> {
                 keyboardType: const TextInputType.numberWithOptions(
                   decimal: true,
                 ),
+                inputFormatters: [
+                  FilteringTextInputFormatter.allow(RegExp(r'^\d*\.?\d{0,2}')),
+                ],
+                onTap: () => _selectAll(_upiCtrl),
                 onChanged: _onUpiChanged,
                 decoration: InputDecoration(
                   prefixIcon: const Icon(Icons.qr_code, color: Colors.purple),
@@ -2495,24 +2589,12 @@ class _SplitPaymentDialogState extends State<SplitPaymentDialog> {
           child: const Text('Cancel', style: TextStyle(fontSize: 16)),
         ),
         ElevatedButton(
-          onPressed: _isSubmitting
-              ? null
-              : () {
-                  double cash = double.tryParse(_cashCtrl.text) ?? 0;
-                  double upi = double.tryParse(_upiCtrl.text) ?? 0;
-                  if ((cash + upi - widget.totalAmount).abs() > 0.01) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        content: Text(
-                          'Total split amounts must equal Total Due',
-                        ),
-                      ),
-                    );
-                    return;
-                  }
+          onPressed: _canSubmit
+              ? () {
                   setState(() => _isSubmitting = true);
-                  widget.onConfirm(cash, upi);
-                },
+                  widget.onConfirm(_cashDue, _upi, _cashReceived);
+                }
+              : null,
           style: ElevatedButton.styleFrom(
             backgroundColor: Colors.blue.shade700,
             foregroundColor: Colors.white,

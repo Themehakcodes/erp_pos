@@ -9,6 +9,7 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'models/models.dart';
 import 'network_printer.dart';
+import 'upi_qr.dart';
 
 class PrinterHelper {
   // Global hardware lock to prevent Bluetooth stack from crashing and lagging the app
@@ -413,7 +414,13 @@ class PrinterHelper {
 
   /// Generates ESC/POS thermal receipt bytes matching POS bill template exactly.
   /// If [isReprint] is true, shows '*** DUPLICATE REPRINT ***' in center bold at the very top.
-  static List<int> generateReceiptBytes(BillReceiptData bill, {bool isReprint = false}) {
+  /// If [upi] is given, adds a QR for paying [upiAmount].
+  static List<int> generateReceiptBytes(
+    BillReceiptData bill, {
+    bool isReprint = false,
+    UpiSettings? upi,
+    double upiAmount = 0,
+  }) {
     final List<int> bytes = [];
     bytes.addAll([0x1B, 0x40]); // ESC @ (Initialize)
     bytes.addAll([0x1B, 0x61, 0x01]); // Center align
@@ -486,8 +493,23 @@ class PrinterHelper {
       "$methodTitle${" " * (pad2 > 0 ? pad2 : 1)}$methodVal\n".codeUnits,
     );
 
+    if (bill.changeReturned > 0) {
+      for (final (title, amount) in [('CASH RECEIVED', bill.cashReceived), ('CHANGE RETURNED', bill.changeReturned)]) {
+        final value = "Rs ${amount.toStringAsFixed(2)}";
+        bytes.addAll("${title.padRight(32 - value.length)}$value\n".codeUnits);
+      }
+    }
+
     bytes.addAll("--------------------------------\n".codeUnits);
     bytes.addAll([0x1B, 0x61, 0x01]); // Center align
+    if (upi != null && upiAmount > 0) {
+      bytes.addAll([0x1B, 0x45, 0x01]); // Bold on
+      bytes.addAll("SCAN & PAY Rs ${upiAmount.toStringAsFixed(2)}\n".codeUnits);
+      bytes.addAll([0x1B, 0x45, 0x00]); // Bold off
+      bytes.addAll(qrRasterBytes(upi.paymentUri(amount: upiAmount, note: 'Bill ${bill.invoiceNo}')));
+      bytes.addAll("\n${upi.upiId}\n".codeUnits);
+      bytes.addAll("--------------------------------\n".codeUnits);
+    }
     bytes.addAll([0x1B, 0x45, 0x01]); // Bold on
     bytes.addAll("Thank You!\n".codeUnits);
     bytes.addAll([0x1B, 0x45, 0x00]); // Bold off
@@ -496,13 +518,26 @@ class PrinterHelper {
     return bytes;
   }
 
-  /// Prints or reprints a complete BillReceiptData object
+  /// Prints or reprints a complete BillReceiptData object.
+  /// [upiAmount] is the part of the bill paid by UPI. Reprints never carry a payment QR,
+  /// so a customer can't pay the same bill twice from a duplicate.
   static Future<bool> printBillReceipt(
     SelectedPrinter? printer,
     BillReceiptData bill, {
     bool isReprint = false,
+    double upiAmount = 0,
   }) async {
-    final bytes = generateReceiptBytes(bill, isReprint: isReprint);
+    List<int>? bytes;
+    if (!isReprint && upiAmount > 0) {
+      try {
+        final upi = await UpiSettings.load();
+        if (upi.isReady) bytes = generateReceiptBytes(bill, upi: upi, upiAmount: upiAmount);
+      } catch (e) {
+        // A QR problem must never stop the bill from printing.
+        debugPrint('UPI QR skipped: $e');
+      }
+    }
+    bytes ??= generateReceiptBytes(bill, isReprint: isReprint);
     return await _sendPrintData(printer, bytes, copies: 1);
   }
 
