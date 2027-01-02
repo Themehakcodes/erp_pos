@@ -2,9 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:uuid/uuid.dart';
 import 'dart:async';
 import '../api_service.dart';
+import '../bill_ref.dart';
 import '../models/models.dart';
 import '../printer_helper.dart';
 import 'bill_history_screen.dart';
@@ -34,6 +34,9 @@ class _PosScreenState extends State<PosScreen> {
   String _userId = "Cashier";
   int _estCounter = 1;
   bool _isProcessing = false; // guard against double-tap checkout
+  bool _isOpeningPayment = false; // stops a double tap from opening two payment dialogs
+  // One ID per bill (see bill_ref.dart); any cart change starts a new one.
+  final BillRef _billRef = BillRef();
   bool _isBottomSheetOpen = false;
 
   // Real-time Search & Barcode Scanner Controllers
@@ -49,6 +52,9 @@ class _PosScreenState extends State<PosScreen> {
   @override
   void initState() {
     super.initState();
+    // Every cart change (add, quantity, remove, clear, bill finished) bumps
+    // _cartNotifier, so the next Pay sends a new bill ID.
+    _cartNotifier.addListener(_billRef.reset);
     _loadData();
   }
 
@@ -1050,15 +1056,21 @@ class _PosScreenState extends State<PosScreen> {
   }
 
   void _checkout() async {
-    if (_isProcessing || _cart.isEmpty)
-      return; // block if already processing or empty
+    if (_isProcessing || _isOpeningPayment || _cart.isEmpty)
+      return; // block if already processing, a payment dialog is open, or empty
+    _isOpeningPayment = true;
+    try {
+      // Automatically ensure shift is open before completing any bill
+      final isShiftOpen = await _ensureShiftIsOpen();
+      if (!isShiftOpen || !mounted) return;
+      await _showPaymentDialog();
+    } finally {
+      _isOpeningPayment = false;
+    }
+  }
 
-    // Automatically ensure shift is open before completing any bill
-    final isShiftOpen = await _ensureShiftIsOpen();
-    if (!isShiftOpen) return;
-
-    if (!mounted) return;
-    showDialog(
+  Future<void> _showPaymentDialog() {
+    return showDialog(
       context: context,
       barrierDismissible: !_isProcessing,
       builder: (context) {
@@ -1078,7 +1090,7 @@ class _PosScreenState extends State<PosScreen> {
   /// [cashAmount] and [upiAmount] add up to the bill. [cashReceived] is what the customer
   /// handed over; anything above [cashAmount] is change and is not part of the sale.
   Future<void> _processSplitPayment(double cashAmount, double upiAmount, double cashReceived) async {
-    if (_isProcessing) return; // prevent double-tap duplicate bills
+    if (_isProcessing || _cart.isEmpty) return; // prevent double-tap duplicate or empty bills
     setState(() => _isProcessing = true);
     final subtotal = _subtotal;
     final roundOff = _roundOffAmount;
@@ -1094,7 +1106,9 @@ class _PosScreenState extends State<PosScreen> {
       method = 'UPI';
     }
 
-    final clientSaleId = const Uuid().v4();
+    // Same cart as a failed or timed-out try: same ID, so the server returns the
+    // bill it may already have saved instead of billing it twice.
+    final clientSaleId = _billRef.current;
     final currentEstNo = 'EST${_estCounter.toString().padLeft(4, "0")}';
 
     showDialog(
@@ -1172,6 +1186,7 @@ class _PosScreenState extends State<PosScreen> {
           .toList();
 
       final saleData = {
+        "terminal_bill_ref": clientSaleId,
         "client_sale_id": clientSaleId,
         "offline_invoice_no": currentEstNo,
         "store_id": storeId,
@@ -1216,10 +1231,12 @@ class _PosScreenState extends State<PosScreen> {
         ],
       };
 
-      // Hard 12s timeout - can never hang forever
+      // postSale gives up on the server after 12s and queues the bill offline itself.
+      // This longer limit is only a backstop, so postSale always decides first:
+      // a bill is never shown as saved when it was neither sent nor queued.
       final invoiceNo = await ApiService()
           .postSale(saleData)
-          .timeout(const Duration(seconds: 12), onTimeout: () => null);
+          .timeout(const Duration(seconds: 15), onTimeout: () => null);
 
       // Close the dialog IMMEDIATELY - don't wait for printer
       if (mounted) Navigator.pop(context);
